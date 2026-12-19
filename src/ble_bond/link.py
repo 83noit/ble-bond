@@ -628,17 +628,20 @@ class BondedLink:
     def _verdict(self, frame: bytes) -> Verdict:
         assert self._accept is not None
         try:
-            return Verdict(int(self._accept(frame)))
+            result = self._accept(frame)
         except Exception:  # a check that cannot read the frame does not accept it
             _LOGGER.debug("%s: the reply check failed on %s", self._name, frame.hex(" "))
             return Verdict.UNSOLICITED
+        if isinstance(result, Verdict):
+            return result
+        return Verdict.REPLY if result else Verdict.UNSOLICITED  # 1.1: any truthy value
 
     def _mismatched(self, frame: bytes) -> None:
         """Keep ``frame`` as the last mismatch and bring the deadline in to the grace period."""
         self._mismatch = frame
         deadline = self._deadline
-        if deadline is None:
-            return
+        if deadline is None or deadline.expired():
+            return  # an expiring deadline cannot be moved, and is about to end the wait anyway
         grace_ends = asyncio.get_running_loop().time() + self._policy.mismatch_grace
         when = deadline.when()
         if when is None or grace_ends < when:

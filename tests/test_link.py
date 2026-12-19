@@ -12,7 +12,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from bleak import BleakError
@@ -234,9 +234,32 @@ async def test_the_grace_period_never_extends_the_deadline(client: FakeClient) -
             await task
 
 
-def test_a_bool_check_reads_as_a_verdict() -> None:
-    assert Verdict(int(True)) is Verdict.REPLY
-    assert Verdict(int(False)) is Verdict.UNSOLICITED
+@pytest.mark.parametrize("answer", [b"\x02\x01", True, 5, "yes"])
+async def test_any_truthy_check_result_is_a_reply(client: FakeClient, answer: object) -> None:
+    """As in 1.1, a check that returns a truthy value that is not a Verdict accepts the frame."""
+    link = _link(policy=QUICK)
+    await link.connect()
+    assert await link.request(REQUEST, accept=lambda _reply: answer) == REPLY
+
+
+@pytest.mark.parametrize("answer", [b"", None, 0, False])
+async def test_any_falsy_check_result_is_unsolicited(client: FakeClient, answer: object) -> None:
+    link = _link(policy=QUICK, request_timeout=0.05)
+    await link.connect()
+    with pytest.raises(RequestTimeout) as caught:
+        await link.request(REQUEST, accept=lambda _reply: answer)
+    assert type(caught.value) is RequestTimeout  # not a mismatch
+
+
+async def test_a_mismatch_leaves_an_expired_deadline_alone(client: FakeClient) -> None:
+    """asyncio refuses to move a deadline that is already expiring; the callback must not raise."""
+    link = _link(policy=QUICK)
+    await link.connect()
+    deadline = Mock(expired=Mock(return_value=True), reschedule=Mock(side_effect=RuntimeError))
+    link._deadline = deadline
+    link._mismatched(MISMATCH)
+    deadline.reschedule.assert_not_called()
+    assert link._mismatch == MISMATCH
 
 
 async def test_a_check_that_raises_does_not_accept(client: FakeClient) -> None:
