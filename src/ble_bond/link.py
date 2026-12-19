@@ -16,7 +16,9 @@ Replies carry no request id, so three rules follow:
 
 * one request is in flight at a time;
 * a frame the caller's ``accept`` check does not recognise is logged as unsolicited and the
-  wait goes on, so a stray frame cannot shift every later reply by one;
+  wait goes on, so a stray frame cannot shift every later reply by one; a frame it marks as a
+  mismatch (:attr:`Verdict.MISMATCH`) is skipped too, but cuts the wait short to the policy's
+  ``mismatch_grace``;
 * a request that does not complete (timeout, cancellation, write error, lost link) closes the
   link, so its late reply cannot be taken for the next request's answer.
 
@@ -35,7 +37,7 @@ from collections import deque
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING, Any, Final, Protocol, Self
 
 import bleak_retry_connector
@@ -47,6 +49,7 @@ from ble_bond.bluez import bluez_device_path, bluez_pairing_agent
 from ble_bond.exceptions import (
     ConnectionLost,
     LinkError,
+    MismatchedReply,
     PairingRequired,
     PairingUnsupported,
     RequestTimeout,
@@ -68,8 +71,29 @@ a level configured before this module is imported is kept."""
 if _FRAMES.level == logging.NOTSET:
     _FRAMES.setLevel(logging.INFO)
 
-type Accept = Callable[[bytes], bool]
-"""Says whether a complete frame is the reply the pending request waits for."""
+
+class Verdict(IntEnum):
+    """What a reply check says about a complete frame.
+
+    ``False`` and ``True`` equal :attr:`UNSOLICITED` and :attr:`REPLY`, so a check that returns
+    a bool keeps working.
+    """
+
+    UNSOLICITED = 0
+    """Not this request's reply: logged as unsolicited, and the wait goes on."""
+    REPLY = 1
+    """The reply the request waits for."""
+    MISMATCH = 2
+    """The shape of this request's reply, but not the one asked for (another object, say).
+
+    Skipped like an unsolicited frame, since it may be a stray; but if no reply follows within
+    :attr:`LinkPolicy.mismatch_grace`, the request ends with
+    :class:`~ble_bond.exceptions.MismatchedReply` instead of waiting out its timeout."""
+
+
+type Accept = Callable[[bytes], bool | Verdict]
+"""Says whether a complete frame is the reply the pending request waits for: a bool, or a
+:class:`Verdict` to tell a mismatch from an unrelated frame."""
 
 DEFAULT_WRITE_CHUNK: Final = 20
 """Bytes one write carries when the negotiated MTU is not used or not known (ATT 23, less 3)."""
@@ -159,6 +183,12 @@ class LinkPolicy:
 
     Kept above the 8 s link supervision timeout Home Assistant and ESPHome proxies use, so a
     link that stalls and recovers answers late rather than being torn down."""
+    mismatch_grace: float = 1.0
+    """Seconds a request still waits for its reply after a frame its check marked as a mismatch
+    (:attr:`Verdict.MISMATCH`), when that is sooner than its own deadline.
+
+    A stray or repeated frame comes just ahead of the genuine reply, which follows within a
+    fraction of a second on the devices this was written for."""
 
 
 class Assembler(Protocol):
@@ -272,6 +302,8 @@ class BondedLink:
         self._connect_lock = asyncio.Lock()
         self._pending: asyncio.Future[bytes] | None = None
         self._accept: Accept | None = None
+        self._deadline: asyncio.Timeout | None = None
+        self._mismatch: bytes | None = None
         self._pieces: deque[bytes] = deque(maxlen=MAX_PIECES_KEPT)
         self._unmatched = 0
         self._reply_seen = False
@@ -484,8 +516,11 @@ class BondedLink:
 
         ``accept`` says whether a complete frame is this request's reply; one that is not is
         logged as unsolicited and the wait goes on within the same deadline. Without it the
-        first frame answers. A request that does not complete with a reply, whether it timed
-        out, was cancelled or failed to write, closes the link.
+        first frame answers. A frame it marks :attr:`Verdict.MISMATCH` is skipped as well, but
+        the wait then ends within the policy's ``mismatch_grace``, with
+        :class:`~ble_bond.exceptions.MismatchedReply` if no reply came. A request that does not
+        complete with a reply, whether it timed out, was cancelled or failed to write, closes
+        the link.
         """
         async with self._lock:
             client = self._require_client()
@@ -494,19 +529,23 @@ class BondedLink:
             self._assembler.reset()
             self._pieces.clear()
             self._unmatched = 0
+            self._mismatch = None
             self._pending, self._accept = future, accept
             replied = False
             try:
-                async with asyncio.timeout(self._request_timeout if timeout is None else timeout):
+                async with asyncio.timeout(
+                    self._request_timeout if timeout is None else timeout
+                ) as self._deadline:
                     await self._write(client, frame)
                     reply = await future
                 replied = True
             except TimeoutError as err:
-                raise RequestTimeout(
-                    f"{self._name}: no reply to {frame.hex(' ')}; {self._received()}"
-                ) from err
+                message = f"{self._name}: no reply to {frame.hex(' ')}; {self._received()}"
+                if self._mismatch is not None:
+                    raise MismatchedReply(message, self._mismatch) from err
+                raise RequestTimeout(message) from err
             finally:
-                self._pending = self._accept = None
+                self._pending = self._accept = self._deadline = None
                 if future.done() and not future.cancelled():
                     future.exception()  # mark as retrieved
                 else:
@@ -575,22 +614,35 @@ class BondedLink:
             if pending is None or pending.done():
                 self.unsolicited += 1
                 _LOGGER.debug("%s: unsolicited frame %s", self._name, frame.hex(" "))
-            elif self._accept is not None and not self._accepts(frame):
-                self._unmatched += 1
-                self.unsolicited += 1
-                _LOGGER.debug(
-                    "%s: frame did not answer the request: %s", self._name, frame.hex(" ")
-                )
-            else:
+                continue
+            verdict = Verdict.REPLY if self._accept is None else self._verdict(frame)
+            if verdict == Verdict.REPLY:
                 pending.set_result(frame)
+                continue
+            self._unmatched += 1
+            self.unsolicited += 1
+            _LOGGER.debug("%s: frame did not answer the request: %s", self._name, frame.hex(" "))
+            if verdict == Verdict.MISMATCH:
+                self._mismatched(frame)
 
-    def _accepts(self, frame: bytes) -> bool:
+    def _verdict(self, frame: bytes) -> Verdict:
         assert self._accept is not None
         try:
-            return self._accept(frame)
+            return Verdict(int(self._accept(frame)))
         except Exception:  # a check that cannot read the frame does not accept it
             _LOGGER.debug("%s: the reply check failed on %s", self._name, frame.hex(" "))
-            return False
+            return Verdict.UNSOLICITED
+
+    def _mismatched(self, frame: bytes) -> None:
+        """Keep ``frame`` as the last mismatch and bring the deadline in to the grace period."""
+        self._mismatch = frame
+        deadline = self._deadline
+        if deadline is None:
+            return
+        grace_ends = asyncio.get_running_loop().time() + self._policy.mismatch_grace
+        when = deadline.when()
+        if when is None or grace_ends < when:
+            deadline.reschedule(grace_ends)
 
     def _on_disconnect(self, client: BleakClient) -> None:
         if self._client is None or client is not self._client:

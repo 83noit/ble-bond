@@ -57,3 +57,18 @@ class ConnectionLost(LinkError):
 
 class RequestTimeout(LinkError, TimeoutError):
     """No accepted reply arrived within the request timeout."""
+
+
+class MismatchedReply(RequestTimeout):
+    """A frame the reply check marked as a mismatch came, and no reply followed in time.
+
+    A mismatch has the shape of the reply but is not the one asked for. It is skipped like an
+    unsolicited frame, in case it is a stray; but the wait then ends after the policy's
+    ``mismatch_grace`` rather than the full request timeout, since the device has most likely
+    answered and its answer is not what the caller expected. The link is closed, as after any
+    timeout. ``frame`` holds the last mismatch.
+    """
+
+    def __init__(self, message: str, frame: bytes, error_code: int | None = None) -> None:
+        super().__init__(message, error_code)
+        self.frame = frame

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -22,11 +23,12 @@ from ble_bond import link as link_module
 from ble_bond.exceptions import (
     ConnectionLost,
     LinkError,
+    MismatchedReply,
     PairingRequired,
     PairingUnsupported,
     RequestTimeout,
 )
-from ble_bond.link import BondedLink, LinkPolicy, SubscribeRetry
+from ble_bond.link import BondedLink, LinkPolicy, SubscribeRetry, Verdict
 from ble_bond.testing import FakeClient, patched_establish
 
 NOTIFY = "0000ffe1-0000-1000-8000-00805f9b34fb"
@@ -168,6 +170,73 @@ async def test_a_reply_the_check_refuses_is_not_taken(client: FakeClient) -> Non
     client.notify(REPLY)
     assert await task == REPLY
     assert link.unsolicited == 1
+
+
+def _mismatch_check(reply: bytes) -> Verdict:
+    """REPLY's payload starts 01; a payload starting 02 is a mismatch, anything else unrelated."""
+    if reply[1] == 0x01:
+        return Verdict.REPLY
+    return Verdict.MISMATCH if reply[1] == 0x02 else Verdict.UNSOLICITED
+
+
+MISMATCH = frame(b"\x02other")
+
+
+async def test_a_mismatch_ends_the_wait_after_the_grace_period(client: FakeClient) -> None:
+    client.auto_reply = False
+    link = _link(policy=replace(QUICK, mismatch_grace=0.01), request_timeout=30)
+    await link.connect()
+    task = await _pending(link, REQUEST, accept=_mismatch_check)
+    client.notify(MISMATCH)
+    async with asyncio.timeout(1):  # not the 30 s request timeout
+        with pytest.raises(MismatchedReply, match=r"1 frame\(s\) did not answer") as caught:
+            await task
+    assert caught.value.frame == MISMATCH
+    assert isinstance(caught.value, RequestTimeout)
+    assert link.unsolicited == 1
+    assert not link.is_connected
+
+
+async def test_a_reply_within_the_grace_period_is_taken(client: FakeClient) -> None:
+    client.auto_reply = False
+    link = _link(policy=QUICK, request_timeout=30)
+    await link.connect()
+    task = await _pending(link, REQUEST, accept=_mismatch_check)
+    client.notify(MISMATCH)
+    await asyncio.sleep(0)
+    assert not task.done()
+    client.notify(REPLY)
+    assert await task == REPLY
+    assert link.is_connected
+
+
+async def test_an_unsolicited_frame_does_not_shorten_the_wait(client: FakeClient) -> None:
+    client.auto_reply = False
+    link = _link(policy=replace(QUICK, mismatch_grace=0.01), request_timeout=0.2)
+    await link.connect()
+    task = await _pending(link, REQUEST, accept=_mismatch_check)
+    client.notify(frame(b"\x03unrelated"))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    with pytest.raises(RequestTimeout) as caught:
+        await task
+    assert type(caught.value) is RequestTimeout
+
+
+async def test_the_grace_period_never_extends_the_deadline(client: FakeClient) -> None:
+    client.auto_reply = False
+    link = _link(policy=replace(QUICK, mismatch_grace=30), request_timeout=0.05)
+    await link.connect()
+    task = await _pending(link, REQUEST, accept=_mismatch_check)
+    client.notify(MISMATCH)
+    async with asyncio.timeout(1):
+        with pytest.raises(MismatchedReply):
+            await task
+
+
+def test_a_bool_check_reads_as_a_verdict() -> None:
+    assert Verdict(int(True)) is Verdict.REPLY
+    assert Verdict(int(False)) is Verdict.UNSOLICITED
 
 
 async def test_a_check_that_raises_does_not_accept(client: FakeClient) -> None:

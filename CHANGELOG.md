@@ -6,6 +6,16 @@ Notable changes, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Verdict`: a reply check can now return `Verdict.MISMATCH` for a frame shaped like the reply
+  but not the one asked for (another object, say). The frame is skipped, as an unrelated one
+  is, in case it is a stray, but the request then waits only `LinkPolicy.mismatch_grace`
+  (1 s by default) for the real reply, not its whole timeout. A check that returns a bool works
+  as before (`False` and `True` are `Verdict.UNSOLICITED` and `Verdict.REPLY`).
+- `MismatchedReply`, a `RequestTimeout`: no reply came after a mismatch. It holds the last
+  mismatch as `frame`, and the link is closed as after any timeout.
+
 ### Changed
 
 - The README is rewritten in plainer English, along with this changelog and the security

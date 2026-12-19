@@ -31,9 +31,12 @@ Used by [grundfos-ble](https://github.com/83noit/grundfos-ble) (Grundfos ALPHA2 
   too, so you can tell which path a refusal came from.
 - On a local Linux adapter, it registers a BlueZ pairing agent (one at a time), but only while
   a new bond is expected. `remove_bluez_bond` makes BlueZ forget a bond the device has dropped.
-- Runs one request at a time. A frame only counts as the reply if your check accepts it. If a
-  request doesn't finish (timeout, cancellation, failed write), the link is closed, so its late
-  reply can't answer the next request.
+- Runs one request at a time. A frame only counts as the reply if your check accepts it. Your
+  check can also call a frame a mismatch (`Verdict.MISMATCH`): shaped like the reply, but not
+  the one you asked for. Then the link gives the real reply a moment (`mismatch_grace`, 1 s)
+  instead of the whole timeout, and raises `MismatchedReply` if it doesn't come. If a request
+  doesn't finish (timeout, cancellation, failed write), the link is closed, so its late reply
+  can't answer the next request.
 - Everything that differs between devices (pauses, retries, how shaky hints about the bond are
   reported, write size, connection parameters) goes in one `LinkPolicy`.
 

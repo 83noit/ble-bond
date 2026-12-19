@@ -13,11 +13,12 @@ from ble_bond.bluez import bluez_device_path, bluez_pairing_agent, remove_bluez_
 from ble_bond.exceptions import (
     ConnectionLost,
     LinkError,
+    MismatchedReply,
     PairingRequired,
     PairingUnsupported,
     RequestTimeout,
 )
-from ble_bond.link import Accept, Assembler, BondedLink, LinkPolicy, SubscribeRetry
+from ble_bond.link import Accept, Assembler, BondedLink, LinkPolicy, SubscribeRetry, Verdict
 
 __version__ = "1.1.0"
 
@@ -28,10 +29,12 @@ __all__ = [
     "ConnectionLost",
     "LinkError",
     "LinkPolicy",
+    "MismatchedReply",
     "PairingRequired",
     "PairingUnsupported",
     "RequestTimeout",
     "SubscribeRetry",
+    "Verdict",
     "__version__",
     "bluez_device_path",
     "bluez_pairing_agent",
