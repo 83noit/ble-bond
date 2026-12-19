@@ -20,7 +20,7 @@ from ble_bond.exceptions import (
 )
 from ble_bond.link import Accept, Assembler, BondedLink, LinkPolicy, SubscribeRetry, Verdict
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "Accept",

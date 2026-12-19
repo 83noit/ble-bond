@@ -6,6 +6,8 @@ Notable changes, newest first. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
 ### Added
 
 - `Verdict`: a reply check can now return `Verdict.MISMATCH` for a frame shaped like the reply
@@ -44,6 +46,7 @@ Notable changes, newest first. The format follows
 - The BlueZ pairing agent (`bluez_pairing_agent`), `remove_bluez_bond` and `bluez_device_path`.
 - `ble_bond.testing`: `FakeClient` and `patched_establish`.
 
-[Unreleased]: https://github.com/83noit/ble-bond/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/83noit/ble-bond/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/83noit/ble-bond/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/83noit/ble-bond/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/83noit/ble-bond/releases/tag/v1.0.0
