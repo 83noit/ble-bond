@@ -6,6 +6,16 @@ Notable changes, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `BondedLink.unpair()`: makes the adapter or proxy forget its bond with the device, so a
+  device that lost its half (reset, replaced) can pair again. Through an ESPHome proxy it
+  connects without pairing, asks that proxy to drop the bond (`last_source` names which one)
+  and hangs up. On a local BlueZ adapter it calls `remove_bluez_bond`. It returns False where
+  nothing can be removed, such as a proxy without pairing support or macOS. Meant only for a
+  re-pairing the user started.
+- `FakeClient.unpair()`, with `unpaired` and `unpair_error`, for tests.
+
 ## [1.2.0] - 2026-12-19
 
 ### Added

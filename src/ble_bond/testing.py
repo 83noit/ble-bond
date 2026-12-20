@@ -23,7 +23,7 @@ NOTIFICATION_SIZE = 20
 
 
 class FakeClient:
-    """Enough of ``BleakClient`` for the link: notifications, writes, drops and disconnects."""
+    """Enough of ``BleakClient`` for the link: notifications, writes, unpairing and drops."""
 
     def __init__(self, replies: dict[bytes, bytes] | None = None, *, mtu_size: int = 23) -> None:
         self.replies = replies or {}
@@ -35,6 +35,9 @@ class FakeClient:
         self.auto_reply = True
         self.unsubscribed = False
         self.connection_params: tuple[int, ...] | None = None
+        self.unpaired = False
+        self.unpair_error: BaseException | None = None
+        """Raised by :meth:`unpair` instead of unpairing, when set."""
 
     async def start_notify(self, _char: str, callback: Callable[[Any, bytearray], None]) -> None:
         """Remember the notification callback."""
@@ -64,6 +67,13 @@ class FakeClient:
     async def set_connection_params(self, *params: int) -> None:
         """Record the requested connection parameters."""
         self.connection_params = params
+
+    async def unpair(self) -> None:
+        """Forget the bond and close the link, as a proxy does; or raise ``unpair_error``."""
+        if self.unpair_error is not None:
+            raise self.unpair_error
+        self.unpaired = True
+        self.is_connected = False
 
     async def disconnect(self) -> None:
         """Close the link."""

@@ -784,6 +784,86 @@ def test_the_default_policy_keeps_replies_above_the_supervision_timeout() -> Non
     assert LinkPolicy().request_timeout > 8.0
 
 
+# --- Unpairing ----------------------------------------------------------------------------------
+
+
+async def test_unpair_connects_without_pairing_and_asks_the_proxy_to_forget(
+    client: FakeClient,
+) -> None:
+    link = _link(policy=QUICK)
+    assert await link.unpair()
+    assert client.unpaired
+    assert [call["pair"] for call in client.calls] == [False]
+    assert link.last_source == PROXY
+    assert not link.is_connected
+
+
+async def test_unpair_uses_a_link_that_is_already_up(client: FakeClient) -> None:
+    link = _link(policy=QUICK)
+    await link.connect()
+    assert await link.unpair()
+    assert client.unpaired
+    assert len(client.calls) == 1
+    assert not link.is_connected
+    await link.connect()  # and a fresh connection pairs again
+    assert [call["pair"] for call in client.calls] == [True, True]
+
+
+async def test_unpair_reports_a_path_that_cannot_unpair(client: FakeClient) -> None:
+    client.unpair_error = NotImplementedError("Unpairing is not available")
+    link = _link(policy=QUICK)
+    assert not await link.unpair()
+    assert not client.is_connected
+
+
+async def test_a_refused_unpair_is_a_link_error(client: FakeClient) -> None:
+    client.unpair_error = BleakError("Unpairing failed due to error: 5")
+    with pytest.raises(LinkError, match="Unpairing failed"):
+        await _link(policy=QUICK).unpair()
+    assert not client.is_connected
+
+
+async def test_unpair_when_the_connection_fails() -> None:
+    establish, _calls = _establish_sequence(BleakError("Device disappeared"))
+    with (
+        patch.object(link_module, "establish_connection", establish),
+        pytest.raises(LinkError, match="Device disappeared"),
+    ):
+        await _link(policy=QUICK).unpair()
+
+
+async def test_unpair_times_out() -> None:
+    async def establish(_cls: Any, _device: BLEDevice, _name: str, **_kwargs: Any) -> Any:
+        await asyncio.sleep(1)
+
+    with (
+        patch.object(link_module, "establish_connection", establish),
+        pytest.raises(LinkError, match="timed out unpairing"),
+    ):
+        await _link(policy=QUICK, connect_timeout=0.01).unpair()
+
+
+async def test_unpair_removes_the_bluez_bond_on_a_local_adapter(client: FakeClient) -> None:
+    remove = Mock(return_value=asyncio.sleep(0, result=True))
+    link = _link(policy=QUICK, details={"path": "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"})
+    await link.connect()
+    with patch.object(link_module, "remove_bluez_bond", remove):
+        assert await link.unpair()
+    remove.assert_called_once_with(link.device)
+    assert not client.unpaired
+    assert not link.is_connected
+
+
+async def test_unpair_asks_for_the_device_again() -> None:
+    newer = _device({"source": "66:77:88:99:aa:bb"})
+    client = FakeClient()
+    with patched_establish(client):
+        link = _link(policy=QUICK, device_callback=lambda: newer)
+        assert await link.unpair()
+    assert link.device is newer
+    assert link.last_source == "66:77:88:99:aa:bb"
+
+
 # --- Logging ------------------------------------------------------------------------------------
 
 

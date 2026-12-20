@@ -31,6 +31,11 @@ Used by [grundfos-ble](https://github.com/83noit/grundfos-ble) (Grundfos ALPHA2 
   too, so you can tell which path a refusal came from.
 - On a local Linux adapter, it registers a BlueZ pairing agent (one at a time), but only while
   a new bond is expected. `remove_bluez_bond` makes BlueZ forget a bond the device has dropped.
+- `unpair()` makes the adapter or proxy forget its bond, for a device that has lost its half
+  (reset or replaced). Without it, a proxy that keeps its key keeps failing to encrypt, however
+  often the button is pressed. On a proxy it connects without pairing, asks that proxy to drop
+  the bond and hangs up; on a local adapter it's `remove_bluez_bond`. Only call it when the
+  user asks to pair again, since a new bond can only be made in the device's pairing window.
 - Runs one request at a time. A frame only counts as the reply if your check accepts it. Your
   check can also call a frame a mismatch (`Verdict.MISMATCH`): shaped like the reply, but not
   the one you asked for. Then the link gives the real reply a moment (`mismatch_grace`, 1 s)

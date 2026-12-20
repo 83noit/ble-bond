@@ -45,7 +45,7 @@ from bleak import BleakClient
 from bleak.exc import BleakCharacteristicNotFoundError, BleakError
 from bleak_retry_connector import establish_connection
 
-from ble_bond.bluez import bluez_device_path, bluez_pairing_agent
+from ble_bond.bluez import bluez_device_path, bluez_pairing_agent, remove_bluez_bond
 from ble_bond.exceptions import (
     ConnectionLost,
     LinkError,
@@ -506,6 +506,64 @@ class BondedLink:
                     await client.stop_notify(self._notify_uuid)
         with contextlib.suppress(Exception):
             await client.disconnect()
+
+    async def unpair(self) -> bool:
+        """Make the adapter or proxy this link goes through forget its bond with the device.
+
+        For a device that has lost its half of the bond (reset, replaced) while the adapter or
+        proxy kept its own: every connection then fails to encrypt, and pressing the device's
+        button cannot help until the stale key is gone. Call it only from a re-pairing the user
+        started, never on suspicion: it throws away a bond that may still work, and a new one
+        can be made only in the device's pairing window. Then connect with
+        ``expect_new_bond=True`` inside that window.
+
+        On a local BlueZ adapter this is :func:`~ble_bond.bluez.remove_bluez_bond`. On an
+        ESPHome proxy, which can forget a bond only for a device it is connected to, it
+        connects without pairing, asks the proxy to drop the bond, and closes the link again;
+        a link that is already up is used and closed. The bond is dropped only on the proxy
+        the connection went through, which :attr:`last_source` then names.
+
+        Returns True once the bond was removed; False when this path holds no bond it can
+        remove (a BlueZ adapter with none, a proxy or platform that cannot unpair, such as
+        CoreBluetooth, which keeps bonds to itself). Raises
+        :class:`~ble_bond.exceptions.LinkError` when the connection or the request fails.
+        """
+        async with self._connect_lock, self._lock:
+            if self._device_callback is not None:
+                self._device = self._device_callback() or self._device
+            if bluez_device_path(self._device) is not None:
+                await self.disconnect()
+                self._last_source = _details_source(self._device)
+                return await remove_bluez_bond(self._device)
+            client, self._client = self._client, None
+            try:
+                async with asyncio.timeout(self._connect_timeout):
+                    if client is None or not client.is_connected:
+                        client = await self._connect_unpaired()
+                    await client.unpair()
+            except NotImplementedError as err:
+                _LOGGER.debug("%s: this path cannot unpair: %s", self._name, err)
+                return False
+            except _LINK_ERRORS as err:
+                raise self._translate(err) from err
+            except TimeoutError as err:
+                raise LinkError(f"timed out unpairing {self._name}") from err
+            finally:
+                if client is not None:
+                    with contextlib.suppress(Exception):
+                        await client.disconnect()
+            _LOGGER.debug("%s: bond removed through %s", self._name, self._last_source)
+            return True
+
+    async def _connect_unpaired(self) -> BleakClient:
+        """Open a link without pairing, noting which adapter or proxy it went through."""
+        slot: list[str | None] = [None]
+        token = _attempt_source.set(slot)
+        try:
+            return await self._establish(pair=False)
+        finally:
+            _attempt_source.reset(token)
+            self._last_source = slot[0] or _details_source(self._device)
 
     # -- requests ----------------------------------------------------------------------------
 
